@@ -1,0 +1,165 @@
+name: build apk
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: create project
+        run: |
+          mkdir -p app/src/main/java/ru/agentapp app/src/main/res/drawable
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "agent"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "ru.agentapp"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "ru.agentapp"
+                  minSdk = 21
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="Агент"
+                  android:icon="@drawable/ic_launcher"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/ru/agentapp/MainActivity.kt <<'EOF'
+          package ru.agentapp
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.SharedPreferences
+          import android.os.Bundle
+          import android.webkit.WebResourceError
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.EditText
+
+          class MainActivity : Activity() {
+              private lateinit var web: WebView
+              private lateinit var prefs: SharedPreferences
+              private var dialogOpen = false
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  prefs = getSharedPreferences("agent", MODE_PRIVATE)
+                  web = WebView(this)
+                  setContentView(web)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.settings.mediaPlaybackRequiresUserGesture = false
+                  web.webViewClient = object : WebViewClient() {
+                      override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
+                          if (r.isForMainFrame) askAddress("Не удалось подключиться. Проверь адрес и что сервер запущен.")
+                      }
+                  }
+                  val saved = prefs.getString("addr", null)
+                  if (saved == null) askAddress(null) else web.loadUrl(saved)
+              }
+
+              private fun askAddress(message: String?) {
+                  if (dialogOpen) return
+                  dialogOpen = true
+                  val input = EditText(this)
+                  input.setText(prefs.getString("addr", "http://127.0.0.1:8080"))
+                  AlertDialog.Builder(this)
+                      .setTitle("Адрес сервера")
+                      .setMessage(message ?: "Например: http://127.0.0.1:8080 или https://твой-туннель.example")
+                      .setView(input)
+                      .setCancelable(false)
+                      .setPositiveButton("Подключиться") { _, _ ->
+                          dialogOpen = false
+                          var a = input.text.toString().trim()
+                          if (!a.startsWith("http")) a = "http://$a"
+                          prefs.edit().putString("addr", a).apply()
+                          web.loadUrl(a)
+                      }
+                      .show()
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  if (web.canGoBack()) web.goBack() else super.onBackPressed()
+              }
+          }
+          EOF
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="96dp" android:height="96dp"
+              android:viewportWidth="96" android:viewportHeight="96">
+              <path android:fillColor="#3F9A2F"
+                  android:pathData="M48,48m-44,0a44,44 0 1,1 88,0a44,44 0 1,1 -88,0" />
+              <path android:fillColor="#FFFFFF"
+                  android:pathData="M34,40m-5,0a5,5 0 1,1 10,0a5,5 0 1,1 -10,0" />
+              <path android:fillColor="#FFFFFF"
+                  android:pathData="M62,40m-5,0a5,5 0 1,1 10,0a5,5 0 1,1 -10,0" />
+              <path android:strokeColor="#FFFFFF" android:strokeWidth="6"
+                  android:strokeLineCap="round" android:fillColor="#00000000"
+                  android:pathData="M30,56 Q48,76 66,56" />
+          </vector>
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
